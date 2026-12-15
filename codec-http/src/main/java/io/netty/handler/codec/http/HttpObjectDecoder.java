@@ -1270,22 +1270,31 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
                 return null;
             }
             final int readerIndex = buffer.readerIndex();
-            if (currentState == State.SKIP_CONTROL_CHARS && skipControlChars(buffer, readableBytes, readerIndex)) {
+            if (currentState == State.SKIP_CONTROL_CHARS &&
+                    skipControlChars(buffer, readableBytes, readerIndex, strictCRLFCheck)) {
                 return null;
             }
             return super.parse(buffer, strictCRLFCheck);
         }
 
-        private boolean skipControlChars(ByteBuf buffer, int readableBytes, int readerIndex) {
+        private boolean skipControlChars(ByteBuf buffer, int readableBytes, int readerIndex,
+                                         Runnable strictCRLFCheck) {
             assert currentState == State.SKIP_CONTROL_CHARS;
             final int maxToSkip = Math.min(maxLength, readableBytes);
-            final int firstNonControlIndex = buffer.forEachByte(readerIndex, maxToSkip, SKIP_CONTROL_CHARS_BYTES);
+            final int firstNonControlIndex = buffer.forEachByte(readerIndex, maxToSkip,
+                    strictCRLFCheck == null ? SKIP_CONTROL_CHARS_BYTES : ByteProcessor.FIND_NON_CRLF);
             if (firstNonControlIndex == -1) {
                 buffer.skipBytes(maxToSkip);
                 if (readableBytes > maxLength) {
                     throw newException(maxLength);
                 }
                 return true;
+            }
+            if (strictCRLFCheck != null) {
+                final int b = buffer.getByte(firstNonControlIndex) & 0xFF;
+                if (Character.isISOControl(b)) {
+                    strictCRLFCheck.run();
+                }
             }
             // from now on we don't care about control chars
             buffer.readerIndex(firstNonControlIndex);
