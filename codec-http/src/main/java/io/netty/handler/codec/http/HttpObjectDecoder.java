@@ -1019,6 +1019,19 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
 
         final int end = startContent + asciiBuffer.readableBytes();
 
+        byte lastByte = asciiBytes[end - 1];
+        if (isControlOrWhitespaceAsciiChar(lastByte)) {
+            if (isDecodingRequest() || !isOWS(lastByte)) {
+                // There should no extra control or whitespace char in case of a request.
+                // In case of a response there might be a SP if there is no reason-phrase given.
+                // See
+                //  - https://datatracker.ietf.org/doc/html/rfc2616#section-5.1
+                //  - https://datatracker.ietf.org/doc/html/rfc9112#name-status-line
+                throw new IllegalArgumentException(
+                        "Illegal character in request line: 0x" + Integer.toHexString(lastByte));
+            }
+        }
+
         final int aStart = findNonSPLenient(asciiBytes, startContent, end);
         final int aEnd = findSPLenient(asciiBytes, aStart, end);
 
@@ -1189,6 +1202,10 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             }
         }
         return 0;
+    }
+
+    private static boolean isControlOrWhitespaceAsciiChar(byte b) {
+        return Character.isISOControl(b) || isWhitespace(b);
     }
 
     private static boolean isOWS(byte ch) {
