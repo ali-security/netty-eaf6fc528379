@@ -184,6 +184,8 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
     private HttpMessage message;
     private long chunkSize;
     private long contentLength = Long.MIN_VALUE;
+    // Whether any part of the body of the current message has been consumed from the input.
+    private boolean contentConsumed;
     private final AtomicBoolean resetRequested = new AtomicBoolean();
 
     // These will be updated by splitHeader(...)
@@ -408,6 +410,7 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             }
             ByteBuf content = buffer.readRetainedSlice(toRead);
             chunkSize -= toRead;
+            contentConsumed = true;
 
             if (chunkSize == 0) {
                 // Read all content.
@@ -427,6 +430,7 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             if (line == null) {
                 return;
             }
+            contentConsumed = true;
             checkChunkExtensions(line);
             int chunkSize = getChunkSize(line.array(), line.arrayOffset() + line.readerIndex(), line.readableBytes());
             this.chunkSize = chunkSize;
@@ -559,8 +563,21 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
         if (evt instanceof HttpExpectationFailedEvent) {
             switch (currentState) {
             case READ_FIXED_LENGTH_CONTENT:
-            case READ_VARIABLE_LENGTH_CONTENT:
             case READ_CHUNK_SIZE:
+                // If body bytes were already received (either still buffered, or already consumed by the decoder in
+                // case the event arrives late, e.g. from a handler running on another executor) then the client did
+                // not wait for the expectation to be answered and the body is on its way. Resetting here would cause
+                // the rest of the body to be parsed as the start of a new request (request smuggling), so we keep
+                // decoding and let the aggregator discard the content. The decoder resets itself once the end of the
+                // body is reached.
+                //
+                // If nothing was received yet the client is most likely waiting for a response before sending the
+                // body, so we reset in order to be able to decode the next request.
+                if (!contentConsumed && !internalBuffer().isReadable()) {
+                    reset();
+                }
+                break;
+            case READ_VARIABLE_LENGTH_CONTENT:
                 reset();
                 break;
             default:
@@ -626,6 +643,7 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
         name = null;
         value = null;
         clearContentLength();
+        contentConsumed = false;
         lineParser.reset();
         headerParser.reset();
         trailer = null;
